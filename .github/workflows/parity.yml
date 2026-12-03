@@ -47,8 +47,6 @@ jobs:
             /scripts/prepare_kicad_symbols.py
             /scripts/kicad_pcb_order.py
             /scripts/kicad_gerber_geometry.py
-            /scripts/kicad_pcb_order.py
-            /scripts/kicad_gerber_geometry.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - if: matrix.output == 'board'
@@ -87,6 +85,12 @@ jobs:
               mkdir -p "$HOME/.config/kicad/8.0"
               cp /usr/share/kicad/template/{sym-lib-table,fp-lib-table} "$HOME/.config/kicad/8.0/"
               /usr/bin/python3 -B .deps/build-tools/scripts/prepare_kicad_symbols.py /usr/share/kicad/symbols
+              # The original project names a legacy library alias for the stock HDMI footprint.
+              footprints=/usr/share/kicad/footprints
+              if [ ! -d "$footprints/Connector_HDMI.pretty" ]; then
+                test -s "$footprints/Connector_Video.pretty/HDMI_A_Amphenol_10029449-x01xLF_Horizontal.kicad_mod"
+                ln -s Connector_Video.pretty "$footprints/Connector_HDMI.pretty"
+              fi
               bash .github/check-parity.sh board
             '
       - name: Install OpenSCAD
