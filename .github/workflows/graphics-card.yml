@@ -1,0 +1,346 @@
+name: Graphics Card CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+    inputs:
+      fail_on_warning:
+        description: "Also fail on OpenSCAD warnings (non-manifold etc.)"
+        type: boolean
+        default: false
+      require_fab:
+        description: "Also fail if any device lacks fab outputs"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  LIBRARY_REF: 03ef1296e7b5082cb1ba091fed146666599f1cbb
+  BUILD_TOOLS_REF: c3c0c61636a2f96c0ee50e68ff98bfe933381b8f
+  CAD_VERIFIER_REF: 69b12c03051669784ef25d67d9bab177906ffdce
+  KICAD_IMAGE: kicad/kicad@sha256:5716d82aa247abdbe512650eb4e8fce5a4031cbbef0a2c8df83208a69fef87b2
+
+concurrency:
+  group: graphics-card-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  board:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: international-squirrel-machines/ism-kicad-library
+          ref: ${{ env.LIBRARY_REF }}
+          path: .deps/library
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: international-squirrel-machines/ism-hardware-build-tools
+          ref: ${{ env.BUILD_TOOLS_REF }}
+          path: .deps/build-tools
+          persist-credentials: false
+
+      - name: Stage pinned shared checkouts
+        run: |
+          # Relative symlinks so the KiCad container bind-mount at /workspace still resolves.
+          # ism_hw/util.REPO_ROOT is parents[2] of ism_hw/ → .deps when scripts/ is the
+          # build-tools checkout, so mirror the library at .deps/common for ISM_SYM loads.
+          git rev-parse HEAD
+          git -C .deps/library rev-parse HEAD | tee artifacts-rev-library.txt
+          git -C .deps/build-tools rev-parse HEAD | tee artifacts-rev-build-tools.txt
+          test "$(cat artifacts-rev-library.txt)" = "$LIBRARY_REF"
+          test "$(cat artifacts-rev-build-tools.txt)" = "$BUILD_TOOLS_REF"
+          ln -sfn .deps/library common
+          ln -sfn library .deps/common
+          device_gen="$(mktemp)"
+          cp scripts/build_graphics_card.py "$device_gen"
+          rm -rf scripts
+          ln -sfn .deps/build-tools scripts
+          cp "$device_gen" scripts/build_graphics_card.py
+          rm -f "$device_gen"
+          test -d common/kicad
+          test -f .deps/common/kicad/ISM.kicad_sym
+          test -f scripts/ism_hw/__init__.py
+          test -f scripts/build_graphics_card.py
+          test -e .deps/build-tools/prepare_kicad_symbols.py
+          readlink common
+          readlink scripts
+          readlink .deps/common
+
+      - name: Verify lib tables pin shared ISM libs
+        run: |
+          grep -F '${KIPRJMOD}/../common/kicad/ISM.pretty' kicad/fp-lib-table
+          grep -F '${KIPRJMOD}/../common/kicad/ISM.kicad_sym' kicad/sym-lib-table
+
+      - name: Regenerate board in pinned KiCad 8.0.9
+        run: |
+          mkdir -p artifacts
+          cp fab/ism-graphics-card-cpl.csv artifacts/committed-ism-graphics-card-cpl.csv
+          docker pull "$KICAD_IMAGE"
+          docker run --rm --network none --user 0:0 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
+            --workdir /workspace --entrypoint /bin/bash "$KICAD_IMAGE" -ec '
+              set -euo pipefail
+              kicad-cli version | grep -E "^8\.0\.9"
+              mkdir -p "$HOME/.config/kicad/8.0"
+              cp /usr/share/kicad/template/{sym-lib-table,fp-lib-table} "$HOME/.config/kicad/8.0/"
+              /usr/bin/python3 -B .deps/build-tools/prepare_kicad_symbols.py /usr/share/kicad/symbols
+              test -f .deps/common/kicad/ISM.kicad_sym
+              test -d common/kicad
+              /usr/bin/python3 -B scripts/build_graphics_card.py
+              test -s fab/ism-graphics-card-cpl.csv
+              test -s fab/ism-graphics-card-gerbers.zip
+              test -s fab/BOM.csv
+              test -s kicad/erc.rpt
+              test -s kicad/drc.rpt
+            '
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ("erc.rpt", "drc.rpt"):
+              text = Path("kicad") / name
+              errors = sum(1 for line in text.read_text().splitlines() if "; error" in line)
+              print(name, "errors", errors)
+              assert errors == 0, name
+          committed = Path("artifacts/committed-ism-graphics-card-cpl.csv").read_text(encoding="utf-8")
+          regenerated = Path("fab/ism-graphics-card-cpl.csv").read_text(encoding="utf-8")
+          assert committed == regenerated, "regenerated graphics-card CPL drifted from committed board export"
+          print("regenerated CPL matches committed graphics-card board export")
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: ism-graphics-card-board
+          path: |
+            fab/ism-graphics-card-cpl.csv
+            fab/BOM.csv
+            fab/ism-graphics-card-gerbers.zip
+            kicad/erc.rpt
+            kicad/drc.rpt
+          if-no-files-found: error
+
+  mechanical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install OpenSCAD
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends openscad fonts-liberation
+          openscad --version
+
+      - name: Export shell
+        run: |
+          git rev-parse HEAD
+          bash shell/export.sh
+          for name in cooler_shroud slot_bracket; do
+            for ext in stl step; do
+              test -s "shell/$name.$ext"
+            done
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: ism-graphics-card-mechanical
+          path: |
+            shell/cooler_shroud.stl
+            shell/slot_bracket.stl
+            shell/cooler_shroud.step
+            shell/slot_bracket.step
+          if-no-files-found: error
+
+  device-projects:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [kicad, shell]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: international-squirrel-machines/ism-kicad-library
+          ref: ${{ env.LIBRARY_REF }}
+          path: common
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: international-squirrel-machines/ism-hardware-build-tools
+          ref: ${{ env.BUILD_TOOLS_REF }}
+          path: scripts
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: international-squirrel-machines/ism-cad-verifier
+          ref: ${{ env.CAD_VERIFIER_REF }}
+          path: tools
+          persist-credentials: false
+
+      - name: Confirm shared pins
+        run: |
+          test "$(git -C common rev-parse HEAD)" = "$LIBRARY_REF"
+          test "$(git -C scripts rev-parse HEAD)" = "$BUILD_TOOLS_REF"
+          test "$(git -C tools rev-parse HEAD)" = "$CAD_VERIFIER_REF"
+          test -f tools/cad_verify.py
+          test -f scripts/ci_check_project.sh
+          test -d common/kicad
+
+      - name: Install tools for project
+        run: |
+          set -euo pipefail
+          PROJECT="${{ matrix.project }}"
+          need_kicad=0
+          need_scad=0
+          if compgen -G "${PROJECT}/*.kicad_pro" > /dev/null; then need_kicad=1; fi
+          if compgen -G "${PROJECT}/*.scad" > /dev/null; then need_scad=1; fi
+          echo "need_kicad=${need_kicad} need_scad=${need_scad}"
+
+          if [[ "$need_kicad" == "1" ]]; then
+            bash scripts/ci_kicad_container.sh
+          fi
+
+          if [[ "$need_scad" == "1" ]] && ! command -v openscad >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openscad
+            openscad --version | head -1
+          fi
+
+      - name: Check project
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+        run: |
+          chmod +x scripts/ci_check_project.sh
+          scripts/ci_check_project.sh "${{ matrix.project }}"
+
+  cad-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: international-squirrel-machines/ism-kicad-library
+          ref: ${{ env.LIBRARY_REF }}
+          path: common
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: international-squirrel-machines/ism-hardware-build-tools
+          ref: ${{ env.BUILD_TOOLS_REF }}
+          path: scripts
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: international-squirrel-machines/ism-cad-verifier
+          ref: ${{ env.CAD_VERIFIER_REF }}
+          path: tools
+          persist-credentials: false
+
+      - name: Confirm shared pins
+        run: |
+          test "$(git -C common rev-parse HEAD)" = "$LIBRARY_REF"
+          test "$(git -C scripts rev-parse HEAD)" = "$BUILD_TOOLS_REF"
+          test "$(git -C tools rev-parse HEAD)" = "$CAD_VERIFIER_REF"
+          test -f tools/cad_verify.py
+          test -f scripts/ci_kicad_container.sh
+
+      - name: Install OpenSCAD
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openscad xvfb python3-pip
+          pip3 install --user --break-system-packages trimesh numpy networkx scipy
+          openscad --version
+
+      - name: Set up pinned KiCad
+        run: bash scripts/ci_kicad_container.sh
+
+      - name: ERC/DRC baseline on PR base commit
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          # Shared pins are not in the base worktree; reuse this job's checkouts.
+          ln -sfn "$GITHUB_WORKSPACE/common" "$RUNNER_TEMP/base/common"
+          ln -sfn "$GITHUB_WORKSPACE/scripts" "$RUNNER_TEMP/base/scripts"
+          ln -sfn "$GITHUB_WORKSPACE/tools" "$RUNNER_TEMP/base/tools"
+          python3 tools/cad_verify.py --repo "$RUNNER_TEMP/base" --out cad-verify-base \
+            --skip-scad --kicad-mode report 2>&1 | tee cad-verify-base.log
+
+      - name: Render, ERC/DRC, fab-readiness
+        env:
+          FAIL_ON_WARNING: ${{ inputs.fail_on_warning && '--fail-on-warning' || '' }}
+          REQUIRE_FAB: ${{ inputs.require_fab && '--require-fab' || '' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -o pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            KICAD_ARGS="--kicad-mode new --baseline cad-verify-base"
+          else
+            KICAD_ARGS="--kicad-mode report"
+          fi
+          # shellcheck disable=SC2086
+          xvfb-run -a python3 tools/cad_verify.py --repo . --out cad-verify-out \
+            --timeout 600 $KICAD_ARGS $FAIL_ON_WARNING $REQUIRE_FAB 2>&1 | tee cad-verify-out.log
+          rc=${PIPESTATUS[0]}
+          cat cad-verify-out/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$rc"
+
+      - name: Upload reports and STLs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cad-verify-${{ github.sha }}
+          path: |
+            cad-verify-out/
+            cad-verify-out.log
+            cad-verify-base/kicad/
+            cad-verify-base/summary.json
+            cad-verify-base.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload ERC/DRC JSON reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: erc-drc-reports-${{ github.sha }}
+          path: |
+            cad-verify-out/kicad/**/*.json
+            cad-verify-out/compare.json
+            cad-verify-out/compare.md
+          if-no-files-found: warn
+          retention-days: 90

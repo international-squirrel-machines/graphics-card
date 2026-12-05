@@ -1,12 +1,20 @@
 # Reproducing the ISM Graphics Card
 
-The source baseline is [monorepo revision 1e7f6c93](https://github.com/squirelworks/international-squirrel-machines/tree/1e7f6c93bb9fa88a6060b67d5cb8532861da5914/graphics-card). The standalone generator lives in `scripts/build_graphics_card.py`. It consumes the shared KiCad library and Python build helpers from `international-squirrel-machines/ism-kicad-library` and `international-squirrel-machines/ism-hardware-build-tools`.
+The standalone generator lives in `scripts/build_graphics_card.py`. It consumes the shared KiCad library and Python build helpers from `international-squirrel-machines/ism-kicad-library` and `international-squirrel-machines/ism-hardware-build-tools`. CI also pins `international-squirrel-machines/ism-cad-verifier` as `tools/` for cad-verify.
+
+## Pins (CI)
+
+| Repo | Ref |
+|------|-----|
+| `ism-kicad-library` | `03ef1296e7b5082cb1ba091fed146666599f1cbb` |
+| `ism-hardware-build-tools` | `c3c0c61636a2f96c0ee50e68ff98bfe933381b8f` |
+| `ism-cad-verifier` | `69b12c03051669784ef25d67d9bab177906ffdce` |
 
 ## Boards
 
-1. Check out `ism-kicad-library` and `ism-hardware-build-tools` (current `main`, or any revisions this repo pins when present).
-2. Symlink or place the shared KiCad library so `common/kicad` resolves, and put the build-tools `scripts/` (including `ism_hw/`) on `PYTHONPATH`.
-3. Run `python3 scripts/build_graphics_card.py` with KiCad 8 / `kicad-cli` available.
+1. Check out the pins above (or current `main` if newer).
+2. Place the library at `.deps/library` and symlink `common` → `.deps/library` plus relative `.deps/common` → `library` (KiCad container-safe). Expose build-tools as `scripts/` (with this repo’s `build_graphics_card.py` beside `ism_hw/`).
+3. Run `python3 scripts/build_graphics_card.py` from the repo root with KiCad 8 / `kicad-cli` available.
 4. Confirm ERC 0 / DRC 0 and refresh `fab/` outputs as needed.
 
 ## Firmware
