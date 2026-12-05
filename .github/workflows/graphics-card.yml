@@ -98,6 +98,12 @@ jobs:
               mkdir -p "$HOME/.config/kicad/8.0"
               cp /usr/share/kicad/template/{sym-lib-table,fp-lib-table} "$HOME/.config/kicad/8.0/"
               /usr/bin/python3 -B .deps/build-tools/prepare_kicad_symbols.py /usr/share/kicad/symbols
+              # Legacy library alias: stock HDMI footprint lives under Connector_Video in KiCad 8.0.9.
+              footprints=/usr/share/kicad/footprints
+              if [ ! -d "$footprints/Connector_HDMI.pretty" ]; then
+                test -s "$footprints/Connector_Video.pretty/HDMI_A_Amphenol_10029449-x01xLF_Horizontal.kicad_mod"
+                ln -s Connector_Video.pretty "$footprints/Connector_HDMI.pretty"
+              fi
               test -f .deps/common/kicad/ISM.kicad_sym
               test -d common/kicad
               /usr/bin/python3 -B scripts/build_graphics_card.py
