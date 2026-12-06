@@ -3,7 +3,23 @@ name: Graphics Card CI
 on:
   push:
     branches: [main]
+    paths:
+      - "fab/**"
+      - "firmware/**"
+      - "kicad/**"
+      - "scripts/**"
+      - "shell/**"
+      - ".github/workflows/graphics-card.yml"
+      - "!**/*.md"
   pull_request:
+    paths:
+      - "fab/**"
+      - "firmware/**"
+      - "kicad/**"
+      - "scripts/**"
+      - "shell/**"
+      - ".github/workflows/graphics-card.yml"
+      - "!**/*.md"
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -79,6 +95,8 @@ jobs:
           readlink common
           readlink scripts
           readlink .deps/common
+          # Split needle so this check cannot match its own workflow text.
+          ! grep -RFn "squirelworks/""international-squirrel-machines" .github/workflows
 
       - name: Verify lib tables pin shared ISM libs
         run: |
